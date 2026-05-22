@@ -2,35 +2,49 @@ from memory.db import connect_db
 from memory.memory_store import MemoryStore
 from memory.retriever import Retriever
 from memory.rag import RAGMemory
+import json
+import os
+import urllib.error
+import urllib.request
 
 
-class QwenLLM:
+class LlamaCppServerLLM:
     def __init__(self):
-        self.pipe = None
-        try:
-            from transformers import pipeline
-            # attempt to load Qwen 3.5 0.6b model; requires internet and sufficient resources
-            try:
-                self.pipe = pipeline(
-                    "text-generation",
-                    model="qwen/qwen-3.5-0.6b",
-                    trust_remote_code=True,
-                )
-            except Exception:
-                self.pipe = None
-        except Exception:
-            self.pipe = None
+        self.base_url = os.environ.get("LLAMA_CPP_BASE_URL", "http://127.0.0.1:8080/v1")
+        self.model = os.environ.get("LLAMA_CPP_MODEL", "qwen2.5-0.5b-instruct")
+        self.timeout = float(os.environ.get("LLAMA_CPP_TIMEOUT", "60"))
 
     def generate(self, prompt: str) -> str:
-        if self.pipe is None:
-            return "[Qwen fallback] " + prompt[:1000]
-
-        out = self.pipe(prompt, max_new_tokens=128)
-        # pipeline returns list of dicts with generated_text or 'generated_text'
         try:
-            return out[0].get("generated_text") or out[0]["generated_text"]
-        except Exception:
-            return str(out)
+            payload = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": "You are a helpful assistant with access to long-term memory."},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": 0.2,
+                "max_tokens": 256,
+                "stream": False,
+            }
+            request = urllib.request.Request(
+                f"{self.base_url}/chat/completions",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                data = json.loads(response.read().decode("utf-8"))
+
+            choice = data["choices"][0]
+            message = choice.get("message", {})
+            if isinstance(message, dict) and message.get("content"):
+                return message["content"]
+            if choice.get("text"):
+                return choice["text"]
+            return str(data)
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, KeyError, ValueError, IndexError):
+            return "[llama.cpp server unavailable] " + prompt[:1000]
 
 
 def demo():
@@ -46,7 +60,7 @@ def demo():
     )
 
     retriever = Retriever(conn)
-    llm = QwenLLM()
+    llm = LlamaCppServerLLM()
     rag = RAGMemory(retriever, llm)
 
     results = retriever.search("What programming language do I like?", top_k=5)
