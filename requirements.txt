@@ -1,0 +1,8 @@
+sqlite-vec
+gensim
+transformers
+torch
+datasets
+scikit-learn
+pandas
+tqdm
